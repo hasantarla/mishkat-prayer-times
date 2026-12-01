@@ -1,0 +1,72 @@
+name: Namaz vakitleri (Diyanet AwqatSalah)
+
+# Neden ayda bir: veri 13 ayı kapsar, aylık tazeleme Diyanet'in olası
+# düzeltmelerini en geç bir ay içinde yansıtır. Kota endpoint+parametre başına
+# günde 5 istektir; biz parametre (ilçe) başına ayda 1 istek harcıyoruz.
+on:
+  schedule:
+    - cron: "0 4 1 * *" # ayın 1'i, TR 07:00
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "Başlangıç (YYYY-MM-DD) — boşsa dün"
+        required: false
+      end:
+        description: "Bitiş (YYYY-MM-DD) — boşsa +400 gün"
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Ayna deposu (release hedefi)
+        uses: actions/checkout@v4
+        with:
+          path: mirror
+      - name: Üretici betik + yer listesi
+        uses: actions/checkout@v4
+        with:
+          repository: hasantarla/mishkat
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Çek, paketle, doğrula
+        working-directory: app/data/scripts
+        env:
+          DIYANET_AWQATSALAH_USER: ${{ secrets.DIYANET_AWQATSALAH_USER }}
+          DIYANET_AWQATSALAH_PASSWORD: ${{ secrets.DIYANET_AWQATSALAH_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ARGS=""
+          if [ -n "${{ inputs.start }}" ]; then ARGS="$ARGS --start ${{ inputs.start }}"; fi
+          if [ -n "${{ inputs.end }}" ]; then ARGS="$ARGS --end ${{ inputs.end }}"; fi
+          OUT="$GITHUB_WORKSPACE/mirror/dist"
+          node fetch-diyanet-prayer-times.mjs --fetch $ARGS
+          node fetch-diyanet-prayer-times.mjs --pack "$OUT" $ARGS
+          # Eksik ilçe varsa betik zaten hata verir; yine de yayın öncesi doğrula.
+          node fetch-diyanet-prayer-times.mjs --check "$OUT"
+
+      - name: Yayınla (v1)
+        working-directory: mirror
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view v1 >/dev/null 2>&1; then
+            gh release edit v1 --notes "Veri her ayın 1'inde tazelenir (Diyanet AwqatSalah)."
+          else
+            gh release create v1 \
+              --title "Namaz vakitleri (Diyanet AwqatSalah)" \
+              --notes "Veri her ayın 1'inde tazelenir (Diyanet AwqatSalah)."
+          fi
+          gh release upload v1 dist/*.json --clobber
